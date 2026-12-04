@@ -82,13 +82,34 @@ export default function middleware(request) {
   const cleanPath = url.pathname.replace(/\/+$/, '') || '/';
   const ua = request.headers.get('user-agent') || '';
 
-  const video = VIDEOS[cleanPath];
+  // Keep named Risolvo links, and also accept generic YouTube URLs by ID:
+  // /watch?v=VIDEO_ID, /shorts/VIDEO_ID, or /VIDEO_ID.
+  let video = VIDEOS[cleanPath];
+  let genericPath = null;
   if (!video) {
-    return Response.redirect('https://www.youtube.com/@Risolvo?sub_confirmation=1', 302);
+    const watchId = cleanPath === '/watch' ? url.searchParams.get('v') : null;
+    const shortsMatch = cleanPath.match(/^\/shorts\/([\w-]{11})$/);
+    const idMatch = cleanPath.match(/^\/([\w-]{11})$/);
+    const id = watchId || shortsMatch?.[1] || idMatch?.[1];
+    if (id && /^[\w-]{11}$/.test(id)) {
+      const isShort = Boolean(shortsMatch);
+      video = {
+        id,
+        type: isShort ? 'short' : undefined,
+        title: 'Watch on YouTube | Risolvo',
+        description: 'Watch this video on YouTube.',
+      };
+      genericPath = isShort ? `shorts/${id}` : `watch?v=${id}`;
+    }
+  }
+  if (!video) {
+    const youtubeUrl = new URL(`https://www.youtube.com${url.pathname}`);
+    youtubeUrl.search = url.search;
+    return Response.redirect(youtubeUrl.toString(), 302);
   }
 
   const isShort = video.type === 'short';
-  const youtubePath = isShort ? `shorts/${video.id}` : `watch?v=${video.id}`;
+  const youtubePath = genericPath || (isShort ? `shorts/${video.id}` : `watch?v=${video.id}`);
   const universalUrl = isShort
     ? `https://www.youtube.com/shorts/${video.id}`
     : `https://youtu.be/${video.id}`;
