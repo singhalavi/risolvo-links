@@ -2,6 +2,34 @@ export const config = {
   matcher: '/:path*',
 };
 
+const META_PIXEL_ID = '2095663997778734';
+
+function metaPixelMarkup(video, deviceType, redirectCase, linkPath) {
+  if (!/^\d+$/.test(META_PIXEL_ID)) return '';
+
+  const eventData = JSON.stringify({
+    content_name: video.title,
+    content_ids: [video.id],
+    content_type: 'video',
+    device_type: deviceType,
+    redirect_case: redirectCase,
+    link_path: linkPath,
+  }).replace(/</g, '\\u003c');
+
+  return `<script>
+    !function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?
+    n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;
+    n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;
+    t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}
+    (window,document,'script','https://connect.facebook.net/en_US/fbevents.js');
+    fbq('init','${META_PIXEL_ID}');
+    document.addEventListener('click',function(event){
+      var link=event.target.closest('a[data-meta-view]');
+      if(link) fbq('track','ViewContent',${eventData});
+    });
+  </script>`;
+}
+
 const VIDEOS = {
   '/sigfig/ep1': {
     id: '6u5QBmIT9wY',
@@ -161,12 +189,14 @@ export default function middleware(request) {
     // 3a. Instagram iOS -> Verified automatic vnd.youtube:// handoff
     if (isInstagram) {
       const appScheme = `vnd.youtube://www.youtube.com/${youtubePath}`;
+      const pixelMarkup = metaPixelMarkup(video, 'ios', 'instagram_ios_fallback_link', cleanPath);
       const instaHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${video.title}</title>
+  ${pixelMarkup}
   <script>
     window.location.href = "${appScheme}";
     setTimeout(function() {
@@ -178,7 +208,7 @@ export default function middleware(request) {
 </head>
 <body style="font-family:-apple-system,sans-serif;text-align:center;padding:48px 20px;">
   <p>Opening YouTube…</p>
-  <p><a href="${universalUrl}">Tap here to open in YouTube</a></p>
+  <p><a data-meta-view href="${universalUrl}">Tap here to open in YouTube</a></p>
 </body>
 </html>`;
       return new Response(instaHtml, {
@@ -194,16 +224,18 @@ export default function middleware(request) {
     // 3b. Facebook iOS -> Universal Link tap-card (triggers native YouTube app on tap)
     if (isFacebookInApp) {
       const thumbUrl = `https://i.ytimg.com/vi/${video.id}/maxresdefault.jpg`;
+      const pixelMarkup = metaPixelMarkup(video, 'ios', 'facebook_ios_video_link', cleanPath);
       const fbHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${video.title}</title>
+  ${pixelMarkup}
 </head>
 <body style="margin:0;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#0f0f0f;color:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px;box-sizing:border-box;">
   <div style="max-width:400px;width:100%;text-align:center;">
-    <a href="${universalUrl}" style="display:block;position:relative;border-radius:14px;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,0.5);text-decoration:none;">
+    <a data-meta-view href="${universalUrl}" style="display:block;position:relative;border-radius:14px;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,0.5);text-decoration:none;">
       <img src="${thumbUrl}" alt="${video.title}" style="width:100%;display:block;">
       <div style="position:absolute;inset:0;background:rgba(0,0,0,0.28);display:flex;align-items:center;justify-content:center;">
         <div style="width:68px;height:48px;background:#ff0000;border-radius:12px;display:flex;align-items:center;justify-content:center;">
@@ -212,7 +244,7 @@ export default function middleware(request) {
       </div>
     </a>
     <h1 style="font-size:18px;line-height:1.35;margin:20px 0 16px;font-weight:600;">${video.title}</h1>
-    <a href="${universalUrl}" style="display:block;padding:15px 24px;background:#ff0000;color:#fff;text-decoration:none;border-radius:10px;font-weight:600;font-size:16px;">Watch in YouTube App</a>
+    <a data-meta-view href="${universalUrl}" style="display:block;padding:15px 24px;background:#ff0000;color:#fff;text-decoration:none;border-radius:10px;font-weight:600;font-size:16px;">Watch in YouTube App</a>
   </div>
 </body>
 </html>`;
