@@ -3,6 +3,8 @@ export const config = {
 };
 
 const META_PIXEL_ID = '2095663997778734';
+const META_CAPI_ACCESS_TOKEN = process.env.META_CAPI_ACCESS_TOKEN || '';
+const META_CAPI_TEST_EVENT_CODE = process.env.META_CAPI_TEST_EVENT_CODE || '';
 
 function metaPixelMarkup(video, deviceType, redirectCase, linkPath) {
   if (!/^\d+$/.test(META_PIXEL_ID)) return '';
@@ -28,6 +30,65 @@ function metaPixelMarkup(video, deviceType, redirectCase, linkPath) {
       if(link) fbq('track','ViewContent',${eventData});
     });
   </script>`;
+}
+
+function getCookie(request, name) {
+  const cookieHeader = request.headers.get('cookie') || '';
+  const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`));
+  return match ? match[1] : undefined;
+}
+
+async function sendMetaCapiEvent(request, event, video, deviceType, redirectCase) {
+  if (!META_CAPI_ACCESS_TOKEN) return;
+
+  const userAgent = request.headers.get('user-agent') || '';
+  if (/bot|crawler|spider|facebookexternalhit|facebot|twitterbot|slackbot|telegrambot/i.test(userAgent)) return;
+
+  const url = new URL(request.url);
+  const userData = { client_user_agent: userAgent };
+  const fbp = getCookie(request, '_fbp');
+  const fbc = getCookie(request, '_fbc');
+  if (fbp) userData.fbp = fbp;
+  if (fbc) userData.fbc = fbc;
+
+  const eventData = {
+    event_name: 'ViewContent',
+    event_time: Math.floor(Date.now() / 1000),
+    action_source: 'website',
+    event_source_url: url.toString(),
+    user_data: userData,
+    custom_data: {
+      content_name: video?.title || 'YouTube link',
+      ...(video?.id ? { content_ids: [video.id], content_type: 'video' } : {}),
+      device_type: deviceType,
+      redirect_case: redirectCase,
+      link_path: url.pathname,
+    },
+  };
+
+  const payload = { data: [eventData] };
+  if (META_CAPI_TEST_EVENT_CODE) payload.test_event_code = META_CAPI_TEST_EVENT_CODE;
+
+  const sendPromise = fetch(`https://graph.facebook.com/v25.0/${META_PIXEL_ID}/events`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${META_CAPI_ACCESS_TOKEN}`,
+    },
+    body: JSON.stringify(payload),
+  }).then(async (response) => {
+    if (!response.ok) {
+      console.error('Meta Conversions API returned an error:', response.status, await response.text());
+    }
+  }).catch((error) => {
+    console.error('Meta Conversions API request failed:', error);
+  });
+
+  if (event && typeof event.waitUntil === 'function') {
+    event.waitUntil(sendPromise);
+  } else {
+    await sendPromise;
+  }
 }
 
 const VIDEOS = {
@@ -105,7 +166,7 @@ const VIDEOS = {
   },
 };
 
-export default function middleware(request) {
+export default async function middleware(request, event) {
   const url = new URL(request.url);
   const cleanPath = url.pathname.replace(/\/+$/, '') || '/';
   const ua = request.headers.get('user-agent') || '';
@@ -131,9 +192,7 @@ export default function middleware(request) {
     }
   }
   if (!video) {
-    const youtubeUrl = new URL(`https://www.youtube.com${url.pathname}`);
-    youtubeUrl.search = url.search;
-    return Response.redirect(youtubeUrl.toString(), 302);
+    return Response.redirect('https://www.youtube.com/@Risolvo?sub_confirmation=1', 302);
   }
 
   const isShort = video.type === 'short';
@@ -169,6 +228,7 @@ export default function middleware(request) {
 
   // 2. Android devices -> Direct server-side 302 to Android Intent URI
   if (/android/i.test(ua)) {
+    await sendMetaCapiEvent(request, event, video, 'android', 'android_intent');
     const fallback = encodeURIComponent(desktopUrl);
     const intentUrl = `intent://www.youtube.com/${youtubePath}#Intent;package=com.google.android.youtube;scheme=https;S.browser_fallback_url=${fallback};end`;
     return new Response(null, {
@@ -259,9 +319,11 @@ export default function middleware(request) {
     }
 
     // 3c. Standard iOS Safari / Chrome -> Direct 302 to Apple Universal Link
+    await sendMetaCapiEvent(request, event, video, 'ios', 'ios_universal_redirect');
     return Response.redirect(universalUrl, 302);
   }
 
   // 4. Desktop browsers -> Standard YouTube watch or shorts page
+  await sendMetaCapiEvent(request, event, video, 'desktop', 'desktop_youtube_redirect');
   return Response.redirect(desktopUrl, 302);
 }
