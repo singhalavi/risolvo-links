@@ -188,7 +188,15 @@ export default async function middleware(request, event) {
         title: 'Watch on YouTube | Risolvo',
         description: 'Watch this video on YouTube.',
       };
-      genericPath = isShort ? `shorts/${id}` : `watch?v=${id}`;
+      if (cleanPath === '/watch') {
+        genericPath = `watch${url.search}`;
+      } else if (isShort) {
+        genericPath = `shorts/${id}${url.search}`;
+      } else {
+        const searchParams = new URLSearchParams(url.searchParams);
+        searchParams.set('v', id);
+        genericPath = `watch?${searchParams.toString()}`;
+      }
     }
   }
   if (!video) {
@@ -197,9 +205,11 @@ export default async function middleware(request, event) {
 
   const isShort = video.type === 'short';
   const youtubePath = genericPath || (isShort ? `shorts/${video.id}` : `watch?v=${video.id}`);
-  const universalUrl = isShort
-    ? `https://www.youtube.com/shorts/${video.id}`
-    : `https://youtu.be/${video.id}`;
+  const universalUrl = genericPath
+    ? `https://www.youtube.com/${youtubePath}`
+    : (isShort
+      ? `https://www.youtube.com/shorts/${video.id}`
+      : `https://youtu.be/${video.id}`);
   const desktopUrl = `https://www.youtube.com/${youtubePath}`;
 
   // 1. Social link-preview crawlers get Open Graph HTML
