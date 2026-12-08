@@ -5,6 +5,8 @@ export const config = {
 const META_PIXEL_ID = '2095663997778734';
 const META_CAPI_ACCESS_TOKEN = process.env.META_CAPI_ACCESS_TOKEN || '';
 const META_CAPI_TEST_EVENT_CODE = process.env.META_CAPI_TEST_EVENT_CODE || '';
+const GA4_MEASUREMENT_ID = process.env.GA4_MEASUREMENT_ID || '';
+const GA4_API_SECRET = process.env.GA4_API_SECRET || '';
 
 function metaPixelMarkup(video, deviceType, redirectCase, linkPath) {
   if (!/^\d+$/.test(META_PIXEL_ID)) return '';
@@ -28,6 +30,29 @@ function metaPixelMarkup(video, deviceType, redirectCase, linkPath) {
     document.addEventListener('click',function(event){
       var link=event.target.closest('a[data-meta-view]');
       if(link) fbq('track','ViewContent',${eventData});
+    });
+  </script>`;
+}
+
+function ga4Markup(video, deviceType, redirectCase, linkPath) {
+  if (!/^G-[A-Z0-9]+$/i.test(GA4_MEASUREMENT_ID)) return '';
+
+  const eventData = JSON.stringify({
+    video_id: video.id,
+    device_type: deviceType,
+    redirect_case: redirectCase,
+    link_path: linkPath,
+  }).replace(/</g, '\\u003c');
+
+  return `<script async src="https://www.googletagmanager.com/gtag/js?id=${GA4_MEASUREMENT_ID}"></script>
+  <script>
+    window.dataLayer=window.dataLayer||[];
+    function gtag(){dataLayer.push(arguments)}
+    gtag('js',new Date());
+    gtag('config','${GA4_MEASUREMENT_ID}',{send_page_view:false});
+    document.addEventListener('click',function(event){
+      var link=event.target.closest('a[data-meta-view]');
+      if(link) gtag('event','youtube_redirect',${eventData},{transport_type:'beacon'});
     });
   </script>`;
 }
@@ -82,6 +107,57 @@ async function sendMetaCapiEvent(request, event, video, deviceType, redirectCase
     }
   }).catch((error) => {
     console.error('Meta Conversions API request failed:', error);
+  });
+
+  if (event && typeof event.waitUntil === 'function') {
+    event.waitUntil(sendPromise);
+  } else {
+    await sendPromise;
+  }
+}
+
+function getGA4ClientId(request) {
+  const gaCookie = getCookie(request, '_ga');
+  const match = gaCookie && gaCookie.match(/^GA\d+\.\d+\.(\d+\.\d+)$/);
+  return match ? match[1] : crypto.randomUUID();
+}
+
+async function sendGA4Event(request, event, video, deviceType, redirectCase) {
+  if (!GA4_MEASUREMENT_ID || !GA4_API_SECRET) return;
+
+  const userAgent = request.headers.get('user-agent') || '';
+  if (/bot|crawler|spider|facebookexternalhit|facebot|twitterbot|slackbot|telegrambot/i.test(userAgent)) return;
+
+  const url = new URL(request.url);
+  const payload = {
+    client_id: getGA4ClientId(request),
+    events: [{
+      name: 'youtube_redirect',
+      params: {
+        video_id: video.id,
+        device_type: deviceType,
+        redirect_case: redirectCase,
+        link_path: url.pathname,
+        page_location: url.toString(),
+        session_id: Math.floor(Date.now() / 1000),
+        engagement_time_msec: 1,
+      },
+    }],
+  };
+
+  const endpoint = new URL('https://www.google-analytics.com/mp/collect');
+  endpoint.searchParams.set('measurement_id', GA4_MEASUREMENT_ID);
+  endpoint.searchParams.set('api_secret', GA4_API_SECRET);
+  const sendPromise = fetch(endpoint.toString(), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).then(async (response) => {
+    if (!response.ok) {
+      console.error('GA4 Measurement Protocol returned an error:', response.status, await response.text());
+    }
+  }).catch((error) => {
+    console.error('GA4 Measurement Protocol request failed:', error);
   });
 
   if (event && typeof event.waitUntil === 'function') {
@@ -238,6 +314,7 @@ export default async function middleware(request, event) {
 
   // 2. Android devices -> Direct server-side 302 to Android Intent URI
   if (/android/i.test(ua)) {
+    await sendGA4Event(request, event, video, 'android', 'android_intent');
     await sendMetaCapiEvent(request, event, video, 'android', 'android_intent');
     const fallback = encodeURIComponent(desktopUrl);
     const intentUrl = `intent://www.youtube.com/${youtubePath}#Intent;package=com.google.android.youtube;scheme=https;S.browser_fallback_url=${fallback};end`;
@@ -260,6 +337,7 @@ export default async function middleware(request, event) {
     if (isInstagram) {
       const appScheme = `vnd.youtube://www.youtube.com/${youtubePath}`;
       const pixelMarkup = metaPixelMarkup(video, 'ios', 'instagram_ios_fallback_link', cleanPath);
+      const analyticsMarkup = ga4Markup(video, 'ios', 'instagram_ios_fallback_link', cleanPath);
       const instaHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -267,6 +345,7 @@ export default async function middleware(request, event) {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${video.title}</title>
   ${pixelMarkup}
+  ${analyticsMarkup}
   <script>
     window.location.href = "${appScheme}";
     setTimeout(function() {
@@ -295,6 +374,7 @@ export default async function middleware(request, event) {
     if (isFacebookInApp) {
       const thumbUrl = `https://i.ytimg.com/vi/${video.id}/maxresdefault.jpg`;
       const pixelMarkup = metaPixelMarkup(video, 'ios', 'facebook_ios_video_link', cleanPath);
+      const analyticsMarkup = ga4Markup(video, 'ios', 'facebook_ios_video_link', cleanPath);
       const fbHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -302,6 +382,7 @@ export default async function middleware(request, event) {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${video.title}</title>
   ${pixelMarkup}
+  ${analyticsMarkup}
 </head>
 <body style="margin:0;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#0f0f0f;color:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px;box-sizing:border-box;">
   <div style="max-width:400px;width:100%;text-align:center;">
@@ -329,11 +410,13 @@ export default async function middleware(request, event) {
     }
 
     // 3c. Standard iOS Safari / Chrome -> Direct 302 to Apple Universal Link
+    await sendGA4Event(request, event, video, 'ios', 'ios_universal_redirect');
     await sendMetaCapiEvent(request, event, video, 'ios', 'ios_universal_redirect');
     return Response.redirect(universalUrl, 302);
   }
 
   // 4. Desktop browsers -> Standard YouTube watch or shorts page
+  await sendGA4Event(request, event, video, 'desktop', 'desktop_youtube_redirect');
   await sendMetaCapiEvent(request, event, video, 'desktop', 'desktop_youtube_redirect');
   return Response.redirect(desktopUrl, 302);
 }
