@@ -46,7 +46,7 @@ function metaPixelMarkup(video, deviceType, redirectCase, linkPath) {
 }
 
 function ga4Markup(video, deviceType, redirectCase, linkPath) {
-  if (!/^G-[A-Z0-9]+$/i.test(GA4_MEASUREMENT_ID)) return '';
+  if (!/^G-[A-Z0-9]+$/i.test(GA4_MEASUREMENT_ID) || !GA4_API_SECRET) return '';
 
   const eventData = JSON.stringify({
     video_id: video.id,
@@ -54,17 +54,17 @@ function ga4Markup(video, deviceType, redirectCase, linkPath) {
     redirect_case: redirectCase,
     link_path: linkPath,
   }).replace(/</g, '\\u003c');
-  const eventName = ga4EventName(deviceType, redirectCase);
 
-  return `<script async src="https://www.googletagmanager.com/gtag/js?id=${GA4_MEASUREMENT_ID}"></script>
-  <script>
-    window.dataLayer=window.dataLayer||[];
-    function gtag(){dataLayer.push(arguments)}
-    gtag('js',new Date());
-    gtag('config','${GA4_MEASUREMENT_ID}',{send_page_view:false});
+  return `<script>
     document.addEventListener('click',function(event){
       var link=event.target.closest('a[data-meta-view]');
-      if(link) gtag('event','${eventName}',${eventData},{transport_type:'beacon'});
+      if(!link) return;
+      var payload=${eventData};
+      payload.page_location=window.location.href;
+      var body=new Blob([JSON.stringify(payload)],{type:'application/json'});
+      if(!navigator.sendBeacon('/_analytics/click',body)){
+        fetch('/_analytics/click',{method:'POST',body:body,keepalive:true,credentials:'same-origin'}).catch(function(){});
+      }
     });
   </script>`;
 }
@@ -134,7 +134,7 @@ function getGA4ClientId(request) {
   return match ? match[1] : crypto.randomUUID();
 }
 
-async function sendGA4Event(request, event, video, deviceType, redirectCase) {
+async function sendGA4Event(request, event, video, deviceType, redirectCase, source = {}) {
   if (!GA4_MEASUREMENT_ID || !GA4_API_SECRET) return;
 
   const userAgent = request.headers.get('user-agent') || '';
@@ -149,8 +149,8 @@ async function sendGA4Event(request, event, video, deviceType, redirectCase) {
         video_id: video.id,
         device_type: deviceType,
         redirect_case: redirectCase,
-        link_path: url.pathname,
-        page_location: url.toString(),
+        link_path: source.linkPath || url.pathname,
+        page_location: source.pageLocation || url.toString(),
         session_id: Math.floor(Date.now() / 1000),
         engagement_time_msec: 1,
       },
@@ -177,6 +177,55 @@ async function sendGA4Event(request, event, video, deviceType, redirectCase) {
   } else {
     await sendPromise;
   }
+}
+
+async function handleGA4ButtonClick(request, event) {
+  const requestUrl = new URL(request.url);
+  if (requestUrl.pathname !== '/_analytics/click' || request.method !== 'POST') return null;
+  if (request.headers.get('origin') !== requestUrl.origin) {
+    return new Response(null, { status: 403, headers: { 'cache-control': 'no-store' } });
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(null, { status: 400, headers: { 'cache-control': 'no-store' } });
+  }
+  if (!body || typeof body !== 'object') {
+    return new Response(null, { status: 400, headers: { 'cache-control': 'no-store' } });
+  }
+
+  const allowedCases = new Set(['instagram_ios_fallback_link', 'facebook_ios_video_link']);
+  const videoId = typeof body.video_id === 'string' ? body.video_id : '';
+  const linkPath = typeof body.link_path === 'string' ? body.link_path : '';
+  const redirectCase = typeof body.redirect_case === 'string' ? body.redirect_case : '';
+  const pageLocation = typeof body.page_location === 'string' ? body.page_location : '';
+  let sourceUrl;
+  try {
+    sourceUrl = new URL(pageLocation);
+  } catch {
+    return new Response(null, { status: 400, headers: { 'cache-control': 'no-store' } });
+  }
+
+  if (!/^[\w-]{11}$/.test(videoId)
+    || !allowedCases.has(redirectCase)
+    || !linkPath.startsWith('/')
+    || linkPath.startsWith('//')
+    || sourceUrl.origin !== requestUrl.origin
+    || (sourceUrl.pathname.replace(/\/+$/, '') || '/') !== linkPath) {
+    return new Response(null, { status: 400, headers: { 'cache-control': 'no-store' } });
+  }
+
+  await sendGA4Event(
+    request,
+    event,
+    { id: videoId },
+    'ios',
+    redirectCase,
+    { linkPath, pageLocation: sourceUrl.toString() },
+  );
+  return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
 }
 
 const VIDEOS = {
@@ -258,6 +307,9 @@ export default async function middleware(request, event) {
   const url = new URL(request.url);
   const cleanPath = url.pathname.replace(/\/+$/, '') || '/';
   const ua = request.headers.get('user-agent') || '';
+
+  const ga4ClickResponse = await handleGA4ButtonClick(request, event);
+  if (ga4ClickResponse) return ga4ClickResponse;
 
   // Keep named Risolvo links, and also accept generic YouTube URLs by ID:
   // /watch?v=VIDEO_ID, /shorts/VIDEO_ID, or /VIDEO_ID.
