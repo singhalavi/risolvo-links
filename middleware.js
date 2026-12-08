@@ -8,6 +8,17 @@ const META_CAPI_TEST_EVENT_CODE = process.env.META_CAPI_TEST_EVENT_CODE || '';
 const GA4_MEASUREMENT_ID = process.env.GA4_MEASUREMENT_ID || '';
 const GA4_API_SECRET = process.env.GA4_API_SECRET || '';
 
+function ga4EventName(deviceType, redirectCase) {
+  const eventNames = {
+    android_intent: 'youtube_redirect_android_intent',
+    ios_universal_redirect: 'youtube_redirect_ios_universal',
+    desktop_youtube_redirect: 'youtube_redirect_desktop',
+    instagram_ios_fallback_link: 'youtube_click_ios_instagram',
+    facebook_ios_video_link: 'youtube_click_ios_facebook',
+  };
+  return eventNames[redirectCase] || `youtube_redirect_${deviceType}`;
+}
+
 function metaPixelMarkup(video, deviceType, redirectCase, linkPath) {
   if (!/^\d+$/.test(META_PIXEL_ID)) return '';
 
@@ -43,6 +54,7 @@ function ga4Markup(video, deviceType, redirectCase, linkPath) {
     redirect_case: redirectCase,
     link_path: linkPath,
   }).replace(/</g, '\\u003c');
+  const eventName = ga4EventName(deviceType, redirectCase);
 
   return `<script async src="https://www.googletagmanager.com/gtag/js?id=${GA4_MEASUREMENT_ID}"></script>
   <script>
@@ -52,7 +64,7 @@ function ga4Markup(video, deviceType, redirectCase, linkPath) {
     gtag('config','${GA4_MEASUREMENT_ID}',{send_page_view:false});
     document.addEventListener('click',function(event){
       var link=event.target.closest('a[data-meta-view]');
-      if(link) gtag('event','youtube_redirect',${eventData},{transport_type:'beacon'});
+      if(link) gtag('event','${eventName}',${eventData},{transport_type:'beacon'});
     });
   </script>`;
 }
@@ -132,7 +144,7 @@ async function sendGA4Event(request, event, video, deviceType, redirectCase) {
   const payload = {
     client_id: getGA4ClientId(request),
     events: [{
-      name: 'youtube_redirect',
+      name: ga4EventName(deviceType, redirectCase),
       params: {
         video_id: video.id,
         device_type: deviceType,
